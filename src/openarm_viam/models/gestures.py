@@ -132,9 +132,12 @@ class Gestures(Generic, EasyResource):
         return await self._start(str(name), gesture, options)
 
     async def get_status(self, *, timeout: float | None = None, **kwargs) -> Mapping[str, ValueTypes]:
+        # No nulls here: a None does not survive the trip to a client, which reads 0.
         run = self._run
+        running = run is not None and not run.task.done()
         return {
-            "running": run.gesture if run is not None and not run.task.done() else None,
+            "running": running,
+            "gesture": run.gesture if run is not None and running else "",
             "planning": self.motion is not None,
         }
 
@@ -151,6 +154,7 @@ class Gestures(Generic, EasyResource):
                     "description": gesture.description,
                     "arms": [side for side in SIDES if side in gesture.sides()],
                     "planned": gesture.planned,
+                    "grippers": gesture.uses_grippers(),
                     "options": list(gesture.options),
                 }
                 for gesture in library.GESTURES.values()
@@ -277,12 +281,13 @@ class Gestures(Generic, EasyResource):
         changed: set[str] = set()
         try:
             for step in gesture.sequence(options.repeat):
-                await self._grip(step, grippers, changed)
                 targets = _targets(step)
                 if options.plan:
-                    await self._plan_to(targets)
+                    arms = self._plan_to(targets)
                 else:
-                    await self._move_together(targets, step.speed * options.speed_scale)
+                    arms = self._move_together(targets, step.speed * options.speed_scale)
+                # Hands and arms move together, so a gripper can snap during a swing.
+                await _together([self._grip(step, grippers, changed), arms])
                 if step.hold_s > 0:
                     await self._hold(step.hold_s)
             if options.return_to != "none":
@@ -366,20 +371,39 @@ class Gestures(Generic, EasyResource):
         for side, action in (("right", step.right_gripper), ("left", step.left_gripper)):
             if action is None or grippers.get(side) is None:
                 continue
-            gripper = self.grippers[side]
-            actions.append(gripper.grab() if action == "close" else gripper.open())
+            actions.append(_set_gripper(self.grippers[side], action))
             changed.add(side)
         await _together(actions)
 
     async def _restore_grippers(self, grippers: Mapping[str, float | None], changed: set[str]) -> None:
+        """Put each gripper the gesture used back to its opening from before the gesture."""
+
         actions = []
         for side in sorted(changed):
             before = grippers.get(side)
             if before is None:
                 continue
-            gripper = self.grippers[side]
-            actions.append(gripper.open() if before >= 0.5 else gripper.grab())
+            actions.append(_set_gripper(self.grippers[side], min(1.0, max(0.0, before))))
         await _together(actions)
+
+
+async def _set_gripper(gripper: Gripper, action: library.GripperAction) -> None:
+    """``open``/``close`` call open() and grab(). An amount uses go_to_inputs.
+
+    A gripper that does not take inputs gets open() or grab(), whichever is nearer.
+    """
+
+    if action == "open":
+        await gripper.open()
+        return
+    if action == "close":
+        await gripper.grab()
+        return
+    amount = library.gripper_amount(action)
+    try:
+        await gripper.go_to_inputs([amount])
+    except Exception:
+        await (gripper.open() if amount >= 0.5 else gripper.grab())
 
 
 def planned_destination(

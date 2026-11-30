@@ -36,6 +36,8 @@ Pose = tuple[float, ...]
 MIRROR_SIGNS = (-1.0, -1.0, -1.0, 1.0, -1.0, -1.0, -1.0)
 REST: Pose = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 GRIPPER_ACTIONS = ("open", "close")
+# A gripper step is "open", "close", or an open amount from 0 (closed) to 1 (open).
+GripperAction = str | float
 # A slight elbow bend keeps a pointing arm off its straight-arm singularity.
 POINT_ELBOW_DEG = 12.0
 MAX_REPEAT = 10
@@ -52,43 +54,71 @@ class Step:
     """One keyframe. ``right``/``left`` are each arm's own joint angles in degrees.
 
     An arm left as ``None`` holds still. ``speed`` multiplies the arm's configured
-    joint speeds. ``hold_s`` waits after both arms arrive. Gripper actions run
-    before the arms move.
+    joint speeds. ``hold_s`` waits after both arms arrive. Gripper moves run at the
+    same time as the arm moves, so a hand can open while the arm swings.
     """
 
     right: Pose | None = None
     left: Pose | None = None
     speed: float = 1.0
     hold_s: float = 0.0
-    right_gripper: str | None = None
-    left_gripper: str | None = None
+    right_gripper: GripperAction | None = None
+    left_gripper: GripperAction | None = None
 
     def __post_init__(self) -> None:
         for action in (self.right_gripper, self.left_gripper):
-            if action is not None and action not in GRIPPER_ACTIONS:
-                raise ValueError(f"gripper action must be one of {GRIPPER_ACTIONS}")
+            if action is not None:
+                gripper_amount(action)
         if self.speed <= 0:
             raise ValueError("step speed must be positive")
 
 
-def both(pose: Sequence[float], *, speed: float = 1.0, hold_s: float = 0.0, grippers: str | None = None) -> Step:
-    """Right arm at ``pose`` and the left arm at its mirror image."""
+def gripper_amount(action: GripperAction) -> float:
+    """Open amount for a gripper action: "open" is 1, "close" is 0."""
+
+    if isinstance(action, str):
+        if action not in GRIPPER_ACTIONS:
+            raise ValueError(f"gripper action must be one of {GRIPPER_ACTIONS} or an amount from 0 to 1")
+        return model.GRIPPER_OPEN if action == "open" else model.GRIPPER_CLOSED
+    amount = float(action)
+    if not model.GRIPPER_CLOSED <= amount <= model.GRIPPER_OPEN:
+        raise ValueError("a gripper amount must be between 0 (closed) and 1 (open)")
+    return amount
+
+
+def both(
+    pose: Sequence[float],
+    *,
+    speed: float = 1.0,
+    hold_s: float = 0.0,
+    grippers: GripperAction | None = None,
+    right_gripper: GripperAction | None = None,
+    left_gripper: GripperAction | None = None,
+) -> Step:
+    """Right arm at ``pose`` and the left arm at its mirror image.
+
+    ``grippers`` applies to both hands. ``right_gripper``/``left_gripper`` set one hand.
+    """
 
     return Step(
         right=tuple(pose),
         left=mirror(pose),
         speed=speed,
         hold_s=hold_s,
-        right_gripper=grippers,
-        left_gripper=grippers,
+        right_gripper=right_gripper if right_gripper is not None else grippers,
+        left_gripper=left_gripper if left_gripper is not None else grippers,
     )
 
 
-def right(pose: Sequence[float], *, speed: float = 1.0, hold_s: float = 0.0, gripper: str | None = None) -> Step:
+def right(
+    pose: Sequence[float], *, speed: float = 1.0, hold_s: float = 0.0, gripper: GripperAction | None = None
+) -> Step:
     return Step(right=tuple(pose), speed=speed, hold_s=hold_s, right_gripper=gripper)
 
 
-def left(pose: Sequence[float], *, speed: float = 1.0, hold_s: float = 0.0, gripper: str | None = None) -> Step:
+def left(
+    pose: Sequence[float], *, speed: float = 1.0, hold_s: float = 0.0, gripper: GripperAction | None = None
+) -> Step:
     """Left arm at the mirror image of the right-arm ``pose``."""
 
     return Step(left=mirror(pose), speed=speed, hold_s=hold_s, left_gripper=gripper)
@@ -119,6 +149,12 @@ class Gesture:
             if step.left is not None or step.left_gripper is not None:
                 used.add("left")
         return used
+
+    def uses_grippers(self) -> bool:
+        return any(
+            step.right_gripper is not None or step.left_gripper is not None
+            for step in (*self.steps, *self.cycle, *self.finish)
+        )
 
 
 def pointing_pose(direction: Sequence[float], elbow_deg: float = POINT_ELBOW_DEG) -> Pose:
@@ -251,6 +287,27 @@ _FLEX_SQUEEZE = (0.0, 80.0, 90.0, 125.0, 0.0, -25.0, 0.0)
 _BECKON_OUT = (30.0, 5.0, 0.0, 60.0, 0.0, 0.0, 0.0)
 _BECKON_IN = (30.0, 5.0, 0.0, 95.0, 0.0, -35.0, 0.0)
 
+# Hands up beside the face and in front of it. j5 spins the hand for jazz hands;
+# j7 + tips it forward toward whoever is watching.
+_HANDS_UP = (30.0, 60.0, 30.0, 115.0, 0.0, 0.0, 0.0)
+_JAZZ_A = (30.0, 60.0, 30.0, 115.0, 30.0, 0.0, 0.0)
+_JAZZ_B = (30.0, 60.0, 30.0, 115.0, -30.0, 0.0, 0.0)
+_BYE_FOLD = (30.0, 60.0, 30.0, 115.0, 0.0, 0.0, 18.0)
+_BYE_OPEN = (30.0, 60.0, 30.0, 115.0, 0.0, 0.0, -6.0)
+
+# Claws up in front of the chest; the arms breathe out a little between snaps.
+_CRAB = (30.0, 25.0, 10.0, 115.0, 0.0, 0.0, 0.0)
+_CRAB_OUT = (30.0, 33.0, 10.0, 115.0, 0.0, 0.0, 0.0)
+
+# Hand puppet straight out in front of the right shoulder. The gripper is the
+# mouth; j6 - tips the head up. Turning it inward brings the forearm past the torso.
+_TALK = (35.0, 0.0, 0.0, 60.0, 0.0, 0.0, 0.0)
+_TALK_UP = (35.0, 0.0, 0.0, 60.0, 0.0, -12.0, 0.0)
+
+# Grabby hands: reach forward open, pull back closed.
+_GIMME_OUT = (65.0, 6.0, 0.0, 30.0, 0.0, 0.0, 0.0)
+_GIMME_IN = (55.0, 6.0, 0.0, 60.0, 0.0, -10.0, 0.0)
+
 
 def _wave(name: str, description: str, step) -> Gesture:
     return Gesture(
@@ -334,6 +391,46 @@ GESTURES: dict[str, Gesture] = {
             description="Right hand beckons toward the robot",
             steps=(right(_BECKON_OUT, speed=1.6),),
             cycle=(right(_BECKON_IN, speed=2.6), right(_BECKON_OUT, speed=2.6)),
+            repeat=3,
+        ),
+        Gesture(
+            name="jazz-hands",
+            description="Hands up by the face, spinning while the grippers flutter",
+            steps=(both(_HANDS_UP, speed=1.8, grippers="open"),),
+            cycle=(both(_JAZZ_A, speed=3.5, grippers=0.35), both(_JAZZ_B, speed=3.5, grippers="open")),
+            repeat=4,
+            finish=(both(_HANDS_UP, speed=3.0, hold_s=0.3),),
+        ),
+        Gesture(
+            name="bye-bye",
+            description="Right hand up, opening and closing like a toddler's wave",
+            steps=(right(_HANDS_UP, speed=1.6, gripper="open"),),
+            cycle=(right(_BYE_FOLD, speed=2.6, gripper=0.1), right(_BYE_OPEN, speed=2.6, gripper="open")),
+            repeat=4,
+        ),
+        Gesture(
+            name="crab",
+            description="Claws up in front, snapping one gripper and then the other",
+            steps=(both(_CRAB, speed=1.6, grippers="open"),),
+            cycle=(
+                both(_CRAB_OUT, speed=2.4, right_gripper="close", left_gripper="open"),
+                both(_CRAB, speed=2.4, right_gripper="open", left_gripper="close"),
+            ),
+            repeat=3,
+            finish=(both(_CRAB, speed=2.4, grippers="open"),),
+        ),
+        Gesture(
+            name="talk",
+            description="Right hand is a puppet: the gripper opens and closes like a mouth",
+            steps=(right(_TALK, speed=1.6, gripper="close"),),
+            cycle=(right(_TALK_UP, speed=3.0, gripper=0.6), right(_TALK, speed=3.0, gripper="close")),
+            repeat=5,
+        ),
+        Gesture(
+            name="gimme",
+            description="Both hands reach forward open and pull back closed",
+            steps=(both(_GIMME_OUT, speed=1.6, grippers="open"),),
+            cycle=(both(_GIMME_IN, speed=2.4, grippers="close"), both(_GIMME_OUT, speed=2.4, grippers="open")),
             repeat=3,
         ),
     )

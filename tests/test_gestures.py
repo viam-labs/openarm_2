@@ -224,10 +224,11 @@ def instant_holds(monkeypatch):
 
 
 class StubArm:
-    def __init__(self, joints=None, delay=0.0, fail=False):
+    def __init__(self, joints=None, delay=0.0, fail=False, log=None):
         self.joints = list(joints or REST)
         self.delay = delay
         self.fail = fail
+        self.log = log
         self.moves: list[tuple[list[float], dict | None]] = []
         self.stops = 0
 
@@ -241,16 +242,21 @@ class StubArm:
             await asyncio.sleep(self.delay)
         self.moves.append((list(positions.values), extra))
         self.joints = list(positions.values)
+        if self.log is not None:
+            self.log.append("arm-done")
 
     async def stop(self, **kwargs):
         self.stops += 1
 
 
 class StubGripper:
-    def __init__(self, open_amount=1.0, holding=False):
+    def __init__(self, open_amount=1.0, holding=False, inputs=True, delay=0.0, log=None):
         self.open_amount = open_amount
         self.holding = holding
-        self.actions: list[str] = []
+        self.inputs = inputs
+        self.delay = delay
+        self.log = log
+        self.actions: list = []
 
     async def is_holding_something(self, **kwargs):
         return Gripper.HoldingStatus(is_holding_something=self.holding)
@@ -258,14 +264,25 @@ class StubGripper:
     async def get_current_inputs(self, **kwargs):
         return [self.open_amount]
 
+    async def _act(self, action, amount):
+        if self.log is not None:
+            self.log.append("gripper-start")
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        self.actions.append(action)
+        self.open_amount = amount
+
     async def grab(self, **kwargs):
-        self.actions.append("grab")
-        self.open_amount = 0.0
+        await self._act("grab", 0.0)
         return False
 
     async def open(self, **kwargs):
-        self.actions.append("open")
-        self.open_amount = 1.0
+        await self._act("open", 1.0)
+
+    async def go_to_inputs(self, values, **kwargs):
+        if not self.inputs:
+            raise NotImplementedError("no inputs")
+        await self._act(("to", values[0]), values[0])
 
 
 class StubMotion:
@@ -396,7 +413,8 @@ def test_point_is_planned_through_the_motion_service_and_restores_the_gripper():
         assert first == planned_destination("right", "right-arm", list(REST), point)
         assert [values for values, _extra in arms["right"].moves] == [list(REST)]
         assert arms["left"].moves == []
-        assert gripper.actions == ["grab", "open"]
+        # The gripper goes back to exactly where it started.
+        assert gripper.actions == ["grab", ("to", 1.0)]
         assert arms["right"].joints == list(REST)
         # Shoulder links may overlap the torso box; the call is bounded by plan_timeout_s.
         kwargs = motion.kwargs[0]
@@ -513,11 +531,11 @@ def test_stop_cancels_a_background_gesture_and_stops_both_arms():
         started = await service.do_command({"command": "wave", "wait": False})
         assert started == {"ok": True, "command": "wave", "gesture": "wave", "planned": False, "started": True}
         await asyncio.sleep(0.12)
-        assert (await service.get_status())["running"] == "wave"
+        assert await service.get_status() == {"running": True, "gesture": "wave", "planning": False}
         stopped = await service.do_command({"command": "stop"})
         assert stopped == {"ok": True, "command": "stop", "stopped": True}
         assert arms["right"].stops >= 1 and arms["left"].stops >= 1
-        assert (await service.get_status())["running"] is None
+        assert await service.get_status() == {"running": False, "gesture": "", "planning": False}
         moves = len(arms["right"].moves)
         await asyncio.sleep(0.15)
         assert len(arms["right"].moves) == moves
@@ -593,5 +611,90 @@ def test_gesture_runs_on_the_fake_arm_and_gripper_models():
         await service.do_command({"command": "shrug", "return_to": "neutral", "speed_scale": 4.0})
         assert list((await right_arm.get_joint_positions()).values) == pytest.approx([0.0] * 7, abs=1e-6)
         assert list((await left_arm.get_joint_positions()).values) == pytest.approx([0.0] * 7, abs=1e-6)
+
+    asyncio.run(run())
+
+
+# --- Gripper gestures ------------------------------------------------------------
+
+
+def test_gripper_actions_accept_amounts():
+    assert library.gripper_amount("open") == 1.0
+    assert library.gripper_amount("close") == 0.0
+    assert library.gripper_amount(0.35) == 0.35
+    with pytest.raises(ValueError, match="between 0"):
+        Step(right_gripper=1.5)
+    with pytest.raises(ValueError, match="gripper action"):
+        Step(left_gripper="squeeze")
+
+
+def test_gripper_gestures_are_listed_with_their_hands():
+    async def run():
+        service, _arms = _service()
+        listed = {item["name"]: item for item in (await service.do_command({"command": "list"}))["gestures"]}
+        for name in ("jazz-hands", "bye-bye", "crab", "talk", "gimme"):
+            assert listed[name]["grippers"] is True
+        assert listed["wave"]["grippers"] is False
+        assert listed["talk"]["arms"] == ["right"]
+        assert listed["crab"]["arms"] == ["right", "left"]
+
+    asyncio.run(run())
+
+
+def test_talk_opens_and_closes_the_mouth_then_restores_the_gripper():
+    async def run():
+        gripper = StubGripper(open_amount=1.0)
+        service, arms = _service(grippers={"right": gripper})
+        result = await service.do_command({"command": "talk", "repeat": 2})
+        assert result["ok"] is True
+        assert gripper.actions == ["grab", ("to", 0.6), "grab", ("to", 0.6), "grab", ("to", 1.0)]
+        assert arms["left"].moves == []
+        assert arms["right"].joints == list(REST)
+
+    asyncio.run(run())
+
+
+def test_crab_snaps_one_claw_and_then_the_other():
+    async def run():
+        right_gripper, left_gripper = StubGripper(), StubGripper()
+        service, _arms = _service(grippers={"right": right_gripper, "left": left_gripper})
+        await service.do_command({"command": "crab", "repeat": 1})
+        assert right_gripper.actions == ["open", "grab", "open", "open", ("to", 1.0)]
+        assert left_gripper.actions == ["open", "open", "grab", "open", ("to", 1.0)]
+
+    asyncio.run(run())
+
+
+def test_grippers_move_while_the_arms_move():
+    async def run():
+        log: list[str] = []
+        arms = {"right": StubArm(delay=0.05, log=log), "left": StubArm()}
+        gripper = StubGripper(delay=0.01, log=log)
+        service, _ = _service(arms=arms, grippers={"right": gripper})
+        await service.do_command({"command": "talk", "repeat": 1, "return_to": "none"})
+        # The first step closes the mouth while the arm is still on its way.
+        assert log.index("gripper-start") < log.index("arm-done")
+
+    asyncio.run(run())
+
+
+def test_gripper_without_inputs_falls_back_to_open_and_grab():
+    async def run():
+        gripper = StubGripper(open_amount=1.0, inputs=False)
+        service, _arms = _service(grippers={"right": gripper})
+        await service.do_command({"command": "talk", "repeat": 1})
+        # 0.6 is nearer open, and the restore to 1.0 also falls back to open().
+        assert gripper.actions == ["grab", "open", "grab", "open"]
+
+    asyncio.run(run())
+
+
+def test_gripper_gestures_still_move_the_arms_without_grippers():
+    async def run():
+        service, arms = _service()
+        result = await service.do_command({"command": "gimme", "repeat": 1, "return_to": "none"})
+        assert result["ok"] is True
+        assert arms["right"].joints == list(GESTURES["gimme"].cycle[1].right)
+        assert arms["left"].joints == pytest.approx(list(GESTURES["gimme"].cycle[1].left))
 
     asyncio.run(run())
