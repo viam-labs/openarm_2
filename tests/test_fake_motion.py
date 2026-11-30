@@ -67,6 +67,25 @@ def test_stop_cancels_a_fake_arm_move():
     asyncio.run(run())
 
 
+def test_extra_speed_scale_speeds_up_a_move_and_is_capped():
+    from openarm_viam import description as model
+
+    async def run():
+        arm = FakeArm.new(_config("right-arm", {"side": "right"}), {})
+        started = time.monotonic()
+        await arm.move_to_joint_positions(
+            JointPositions(values=[0, 0, 0, 0, math.degrees(0.35), 0, 0]), extra={"speed_scale": 3.0}
+        )
+        assert time.monotonic() - started < 0.35
+        assert list((await arm.get_joint_positions()).values)[4] == pytest.approx(math.degrees(0.35))
+        assert arm._move_speeds(None) == list(model.ARM_SPEEDS)
+        assert arm._move_speeds({"speed_scale": 100.0}) == list(model.ARM_MAX_SPEEDS)
+        with pytest.raises(ValueError, match="speed_scale"):
+            await arm.move_to_joint_positions(JointPositions(values=[0] * 7), extra={"speed_scale": 0})
+
+    asyncio.run(run())
+
+
 def test_fake_gripper_opens_and_closes():
     async def run():
         gripper = FakeGripper.new(_config("right-gripper", {"side": "right"}), {})

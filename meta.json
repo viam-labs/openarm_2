@@ -3,7 +3,7 @@
   "module_id": "viam-labs:openarm-2",
   "visibility": "public",
   "url": "https://github.com/viam-labs/openarm_2",
-  "description": "OpenArm 2.0 arm and pinch gripper drivers for Viam, including fake models for motion-planning tests.",
+  "description": "OpenArm 2.0 arm and pinch gripper drivers for Viam, a bimanual gestures service, and fake models for motion-planning tests.",
   "entrypoint": "run.sh",
   "first_run": "setup.sh",
   "models": [
@@ -30,6 +30,12 @@
       "model": "viam-labs:openarm-2:fake-gripper",
       "short_description": "OpenArm 2.0 pinch gripper with no CAN hardware",
       "markdown_link": "README.md#fake-models"
+    },
+    {
+      "api": "rdk:service:generic",
+      "model": "viam-labs:openarm-2:gestures",
+      "short_description": "Wave, clap, hug, point, and other gestures with two OpenArm arms",
+      "markdown_link": "README.md#gestures"
     }
   ],
   "build": {

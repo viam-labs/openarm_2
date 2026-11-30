@@ -249,6 +249,18 @@
       "name": "builtin",
       "api": "rdk:service:motion",
       "model": "rdk:builtin:builtin"
+    },
+    {
+      "name": "gestures",
+      "api": "rdk:service:generic",
+      "model": "viam-labs:openarm-2:gestures",
+      "attributes": {
+        "right_arm": "right-arm",
+        "left_arm": "left-arm",
+        "right_gripper": "right-gripper",
+        "left_gripper": "left-gripper",
+        "motion": "builtin"
+      }
     }
   ]
 }

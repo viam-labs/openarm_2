@@ -105,12 +105,27 @@ class _ArmBase(Arm):
         **kwargs,
     ):
         goal = model.clamp_arm(self.side, _radians(positions.values))
+        speeds = self._move_speeds(extra)
         operation = operation_from(self, kwargs)
 
         async def update(values):
             self.positions = list(values)
 
-        self.positions = await self.motion.run(self.positions, goal, self.command_speeds, update, operation)
+        self.positions = await self.motion.run(self.positions, goal, speeds, update, operation)
+
+    def _move_speeds(self, extra: Mapping[str, Any] | None) -> list[float]:
+        """Configured joint speeds, scaled by an optional ``extra["speed_scale"]``.
+
+        A scaled speed never exceeds the URDF velocity limit, unless the arm's own
+        ``speed_scale`` attribute already set it higher.
+        """
+
+        if not extra or extra.get("speed_scale") is None:
+            return list(self.command_speeds)
+        scale = float(extra["speed_scale"])
+        if scale <= 0:
+            raise ValueError("extra speed_scale must be positive")
+        return [min(speed * scale, max(speed, cap)) for speed, cap in zip(self.command_speeds, model.ARM_MAX_SPEEDS)]
 
     async def move_through_joint_positions(
         self,
@@ -325,6 +340,7 @@ class OpenArm(_ArmBase, EasyResource):
         timeout: float | None = None,
         **kwargs,
     ):
+        speeds = self._move_speeds(extra)
         self._cancel_settle()
         session = self._session()
         # Do not re-run clear/enable when the arm is already holding. That path
@@ -360,7 +376,7 @@ class OpenArm(_ArmBase, EasyResource):
             self.positions = list(values)
             self._command(values, holding)
 
-        final = await self.motion.run(start, goal, self.command_speeds, update, operation)
+        final = await self.motion.run(start, goal, speeds, update, operation)
         self.positions = list(final)
         # A cancelled move already left its last command on the motors. Commanding
         # the full goal here would jump past a stop.
