@@ -73,7 +73,7 @@ DoCommand `power_off` cancels any move and disables the gripper motor. The next 
 | Attribute | Required | Description |
 | --- | --- | --- |
 | `right_arm`, `left_arm` | yes | Arm component names |
-| `right_gripper`, `left_gripper` | no | Gripper names. Pointing and `gunslinger` close the gripper and reopen it on the way back. A gripper that is holding something is left alone |
+| `right_gripper`, `left_gripper` | no | Gripper names. Gestures that use the hands (`list` marks them with `grippers: true`) open and close them as they move, then put each gripper back to its opening from before the gesture. Without grippers configured, those gestures move only the arms. A gripper that is holding something is left alone |
 | `motion` | no | Motion service name, usually `builtin`. When set, the pointing gestures are planned |
 | `body_frame` | no | Torso frame for planned moves. Default `body`. Set `""` to turn off the shoulder allowance described below |
 | `plan_timeout_s` | no | Deadline for each planned move. Default `30` |
@@ -93,6 +93,11 @@ DoCommand `power_off` cancels any move and disables the gripper motor. The next 
 | `cheer` | both | Arms up in a V and pump |
 | `flex` | both | Double-biceps pose with squeezes |
 | `come-here` | right | Beckon three times |
+| `jazz-hands` | both | Hands up by the face, spinning while the grippers flutter |
+| `bye-bye` | right | Hand up, gripper opening and closing like a toddler's wave |
+| `crab` | both | Claws up in front, snapping one gripper and then the other |
+| `talk` | right | Hand puppet: the gripper opens and closes like a mouth |
+| `gimme` | both | Hands reach forward open and pull back closed |
 
 ```json
 {"command": "wave"}
@@ -113,7 +118,7 @@ Options on any gesture:
 | `repeat` | Cycles for gestures that repeat (wave, clap, cheer, flex, come-here, gunslinger), 1 to 10 |
 | `return_to` | Overrides the attribute for this call |
 | `plan` | `false` runs a planned gesture as joint moves. `true` fails unless the gesture is planned and `motion` is set |
-| `wait` | `false` returns as soon as the gesture starts. Poll `get_status` for `running` |
+| `wait` | `false` returns as soon as the gesture starts. Poll `get_status`: `running` is `true` while a gesture plays, and `gesture` names it |
 
 `random` plays one gesture chosen from `choices` (default: all of them) and does not pick the same one twice in a row. Its result names the gesture. A new gesture cancels the one that is running. `stop` cancels it and stops both arms where they are.
 
