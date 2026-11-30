@@ -38,6 +38,13 @@ def test_fragments_share_names_and_frames():
 
     assert hardware["services"] == fake["services"]
     assert hardware["services"][0]["api"] == "rdk:service:motion"
+    gestures = hardware["services"][1]
+    assert gestures["api"] == "rdk:service:generic"
+    assert gestures["model"] == "viam-labs:openarm-2:gestures"
+    assert gestures["attributes"]["right_arm"] == "right-arm"
+    assert gestures["attributes"]["left_arm"] == "left-arm"
+    assert gestures["attributes"]["motion"] == hardware["services"][0]["name"]
+    assert {gestures["attributes"]["right_gripper"], gestures["attributes"]["left_gripper"]} <= set(hardware_components)
     assert hardware_components["body"]["api"] == "rdk:component:camera"
     assert "type" not in hardware_components["right-arm"]
     assert "can_interface" not in fake_components["right-arm"]["attributes"]

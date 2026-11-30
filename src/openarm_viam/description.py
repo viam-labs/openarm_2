@@ -121,6 +121,8 @@ LEFT_GRIPPER_SIGN = 1.0
 
 _UPPER_RADIUS = 0.05
 _WRIST_RADIUS = 0.035
+# RDK treats an orientation vector this close to +/-Z as pointing at the pole.
+_OV_POLE_EPSILON = 1e-4
 
 
 @dataclass(frozen=True)
@@ -359,10 +361,8 @@ def gripper_urdf(side: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def forward_kinematics(
-    side: str, joints: Sequence[float]
-) -> tuple[tuple[float, float, float], tuple[float, float, float, float]]:
-    """Return the link7 origin in millimeters and an orientation vector in degrees."""
+def arm_transform(side: str, joints: Sequence[float]) -> list[list[float]]:
+    """4x4 transform of link7 (the flange) in the arm base frame, meters, joints in radians."""
 
     specs = arm_joints(side)
     angles = clamp_arm(side, joints)
@@ -370,6 +370,57 @@ def forward_kinematics(
     for spec, angle in zip(specs, angles):
         transform = _matmul(transform, _translation(*spec.origin))
         transform = _matmul(transform, _rotation_about(spec.axis, angle))
+    return transform
+
+
+def relative_transform(start: Sequence[Sequence[float]], goal: Sequence[Sequence[float]]) -> list[list[float]]:
+    """``goal`` expressed in the ``start`` frame: inverse(start) @ goal for rigid transforms."""
+
+    rotation_t = [[start[col][row] for col in range(3)] for row in range(3)]
+    inverse = _identity()
+    for row in range(3):
+        for col in range(3):
+            inverse[row][col] = rotation_t[row][col]
+        inverse[row][3] = -sum(rotation_t[row][k] * start[k][3] for k in range(3))
+    return _matmul(inverse, goal)
+
+
+def viam_orientation_vector(transform: Sequence[Sequence[float]]) -> tuple[float, float, float, float]:
+    """Viam orientation vector (ox, oy, oz, theta degrees) for a rotation.
+
+    Viam builds the rotation as ZYZ Euler angles: Rz(lon) Ry(lat) Rz(theta), with
+    ``lat = acos(oz)`` and ``lon = atan2(oy, ox)`` (``lon = 0`` at the poles).
+    """
+
+    ox, oy, oz = transform[0][2], transform[1][2], transform[2][2]
+    lat = math.acos(max(-1.0, min(1.0, oz)))
+    lon = math.atan2(oy, ox) if 1.0 - abs(oz) > _OV_POLE_EPSILON else 0.0
+    undo = _matmul(_rotation_about((0.0, 1.0, 0.0), -lat), _rotation_about((0.0, 0.0, 1.0), -lon))
+    spin = _matmul(undo, [list(row[:3]) + [0.0] for row in transform[:3]] + [[0.0, 0.0, 0.0, 1.0]])
+    theta = math.atan2(spin[1][0], spin[0][0])
+    return (ox, oy, oz, math.degrees(theta))
+
+
+def rotation_from_orientation_vector(ox: float, oy: float, oz: float, theta_degrees: float) -> list[list[float]]:
+    """Inverse of :func:`viam_orientation_vector`, as a 4x4 with zero translation."""
+
+    length = math.sqrt(ox * ox + oy * oy + oz * oz)
+    ox, oy, oz = ox / length, oy / length, oz / length
+    lat = math.acos(max(-1.0, min(1.0, oz)))
+    lon = math.atan2(oy, ox) if 1.0 - abs(oz) > _OV_POLE_EPSILON else 0.0
+    z_axis = (0.0, 0.0, 1.0)
+    return _matmul(
+        _matmul(_rotation_about(z_axis, lon), _rotation_about((0.0, 1.0, 0.0), lat)),
+        _rotation_about(z_axis, math.radians(theta_degrees)),
+    )
+
+
+def forward_kinematics(
+    side: str, joints: Sequence[float]
+) -> tuple[tuple[float, float, float], tuple[float, float, float, float]]:
+    """Return the link7 origin in millimeters and an orientation vector in degrees."""
+
+    transform = arm_transform(side, joints)
     position_m = (transform[0][3], transform[1][3], transform[2][3])
     position_mm = tuple(value * 1000.0 for value in position_m)
     return position_mm, _orientation_vector(transform)  # type: ignore[return-value]

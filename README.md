@@ -10,6 +10,7 @@ Python Viam module for the OpenArm 2.0 arms and pinch grippers. It talks to the 
 | `viam-labs:openarm-2:gripper` | `rdk:component:gripper` | Pinch gripper on that same interface |
 | `viam-labs:openarm-2:fake-arm` | `rdk:component:arm` | Same kinematics, positions kept in memory |
 | `viam-labs:openarm-2:fake-gripper` | `rdk:component:gripper` | Same pinch model, no CAN socket |
+| `viam-labs:openarm-2:gestures` | `rdk:service:generic` | Wave, clap, hug, point, and other gestures with both arms |
 
 `module_id` is `viam-labs:openarm-2`. The public registry page is [viam-labs:openarm-2](https://app.viam.com/module/viam-labs/openarm-2).
 
@@ -29,6 +30,8 @@ Attributes:
 | `kp`, `kd` | no | Seven MIT gains. Defaults balance gravity hold against buzzing |
 
 Joint commands use Viam's degree units. The module converts those to the URDF's radians. After OpenArm's firmware zero-position calibration, motor angles match the URDF, so no extra joint offsets are applied. Moves use a cosine ease-in/out. Each move starts from the last commanded pose, not the encoder reading. A PD-held joint sits slightly below its target under gravity, so restarting from the measured angle would remove its holding torque and let it fall. A requested joint counts as held when it matches the last command or echoes the current reading within about 0.3° (jog clients send `get_joint_positions` back for joints they are not changing). Held joints keep their last command. A deliberate change smaller than 0.3° on a joint is treated as a hold. Optional `settle_gain` can trim large held-joint droop in the background; it is off by default. A new move, `stop`, or `power_off` cancels any in-flight settle. If a pose buzzes, lower `gain_scale` or `hold_gain_scale`. The first move clears latched motor faults and enables the motors. If a motor does not report enabled within two seconds, the move fails and lists each joint's state, for example `joint3=undervoltage`. `stop` cancels the trajectory and holds. Closing the component disables its motors.
+
+`move_to_joint_positions` accepts `extra: {"speed_scale": s}` to scale the configured joint speeds for that one move. A scaled speed stops at the URDF velocity limit. The gestures service uses this.
 
 `move_to_position` is not implemented. Send a pose goal through the motion service. The service reads `get_kinematics` and calls `move_to_joint_positions`.
 
@@ -63,9 +66,66 @@ DoCommand `power_off` cancels any move and disables the gripper motor. The next 
 
 `fake-arm` and `fake-gripper` take `side` and no `can_interface`. They stream the same speed-limited joint path against memory, which is what the fake fragment uses.
 
+### Gestures
+
+`gestures` is a generic service that moves both arms. Each gesture is a DoCommand.
+
+| Attribute | Required | Description |
+| --- | --- | --- |
+| `right_arm`, `left_arm` | yes | Arm component names |
+| `right_gripper`, `left_gripper` | no | Gripper names. Pointing and `gunslinger` close the gripper and reopen it on the way back. A gripper that is holding something is left alone |
+| `motion` | no | Motion service name, usually `builtin`. When set, the pointing gestures are planned |
+| `body_frame` | no | Torso frame for planned moves. Default `body`. Set `""` to turn off the shoulder allowance described below |
+| `plan_timeout_s` | no | Deadline for each planned move. Default `30` |
+| `speed_scale` | no | Gesture speed multiplier. Default `1.0`. Speeds stop at the URDF velocity limits |
+| `return_to` | no | Where the arms go afterward: `start` (default), `neutral`, or `none` |
+
+| Gesture | Arms | Motion |
+| --- | --- | --- |
+| `wave` | both | Raise the forearms and wave three times |
+| `wave-left`, `wave-right` | one | Same wave with one arm |
+| `clap` | both | Forearms forward, hands swing together three times. Stops about 12 cm short of contact |
+| `hug` | both | Open wide, wrap in front, hold, open again |
+| `point` | right | Point straight ahead. Planned |
+| `point-left`, `point-right` | one | Point out to the robot's left with the left arm, or right with the right arm. Planned |
+| `gunslinger` | both | Hands at the hips, quick draw, two recoils, holster |
+| `shrug` | both | Elbows bent, forearms out, hands up |
+| `cheer` | both | Arms up in a V and pump |
+| `flex` | both | Double-biceps pose with squeezes |
+| `come-here` | right | Beckon three times |
+
+```json
+{"command": "wave"}
+{"command": "clap", "repeat": 5, "speed_scale": 1.5}
+{"command": "point", "target": {"x": -300, "y": 600, "z": 800}}
+{"command": "point", "arm": "left"}
+{"command": "random"}
+{"command": "random", "choices": ["wave", "clap", "cheer"]}
+{"command": "list"}
+{"command": "stop"}
+```
+
+Options on any gesture:
+
+| Option | Description |
+| --- | --- |
+| `speed_scale` | Overrides the attribute for this call |
+| `repeat` | Cycles for gestures that repeat (wave, clap, cheer, flex, come-here, gunslinger), 1 to 10 |
+| `return_to` | Overrides the attribute for this call |
+| `plan` | `false` runs a planned gesture as joint moves. `true` fails unless the gesture is planned and `motion` is set |
+| `wait` | `false` returns as soon as the gesture starts. Poll `get_status` for `running` |
+
+`random` plays one gesture chosen from `choices` (default: all of them) and does not pick the same one twice in a row. Its result names the gesture. A new gesture cancels the one that is running. `stop` cancels it and stops both arms where they are.
+
+`point` with `target` points the arm on that side of the body at a spot in millimeters in the fragment's body frame (`+X` right, `+Y` forward, `+Z` up). Pass `arm` to pick the arm. The forearm points along the line from that arm's shoulder to the target. An arm cannot point more than a few degrees across the body.
+
+**How the arms move.** Most gestures are joint keyframes with the same cosine ease as other moves, so the timing stays crisp. They skip the motion service. The tests check every keyframe path against the module's model of the torso box, head camera, and the other arm, starting from the hanging pose. Start gestures with the arms near that pose. Planned gestures send each arm a hand-pose goal through the motion service, one arm at a time. The goal is relative to the arm's own flange frame, so it does not depend on the world frame. The planner checks the move out against every frame and obstacle in the machine. The return is a joint move back to the exact start joints, because the planner cannot reliably reach the fully extended hanging pose. The URDF's shoulder boxes (`link1`, `link2`) overlap the torso box at rest, and the shoulder only rolls 10° inward, so planned moves allow that pair. Without that, the planner rejects most poses that swing the shoulder out. The first planned move after startup takes about 10 s longer while the planner builds its cache.
+
+Try new gestures on the fake fragment first. On hardware, start with `speed_scale` below `1` and keep the workspace clear.
+
 ## Fragments
 
-`fragments/openarm-bimanual.json` is the hardware cell. `fragments/openarm-bimanual-fake.json` is the same component names and frames with the fake arm and gripper models. A motion client can keep using `right-arm` and `left-arm` when you switch fragments.
+`fragments/openarm-bimanual.json` is the hardware cell. `fragments/openarm-bimanual-fake.json` is the same component names and frames with the fake arm and gripper models. A motion client can keep using `right-arm` and `left-arm` when you switch fragments. Both fragments include the `gestures` service, wired to the arms, grippers, and the `builtin` motion service.
 
 Each file is the fragment config. In the Viam fragment JSON editor, replace the document with the whole file. The builder lists a block only when `components` is at the top level and each component has an `api`.
 
