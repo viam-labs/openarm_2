@@ -60,6 +60,8 @@ The gripper uses motor `0x08` (a DM3507) on the arm's CAN interface, so the arm 
 | `can_interface` | hardware only | Same interface as that side's arm |
 | `arm` | no | Arm component name. Returned as a dependency so the arm starts first |
 
+`set_percent_open` moves to an opening from `0` (closed) to `1` (open) and returns when the move is done; a newer target or `stop` ends it early. `get_percent_open` returns the measured opening. Both models report `percent_open_supported: true` from `get_properties`.
+
 DoCommand `power_off` cancels any move and disables the gripper motor. The next open/grab re-enables it.
 
 ### Fake models

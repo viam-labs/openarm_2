@@ -99,6 +99,120 @@ def test_fake_gripper_opens_and_closes():
     asyncio.run(run())
 
 
+def test_fake_gripper_percent_open_round_trips_and_validates():
+    async def run():
+        gripper = FakeGripper.new(_config("right-gripper", {"side": "right"}), {})
+        assert (await gripper.get_properties()).percent_open_supported is True
+        await gripper.set_percent_open(0.4)
+        assert (await gripper.get_current_inputs()) == pytest.approx([0.4])
+        assert await gripper.get_percent_open() == pytest.approx(0.4)
+        for bad in (-0.1, 1.1, math.nan):
+            with pytest.raises(ValueError, match="percent_open"):
+                await gripper.set_percent_open(bad)
+        gripper.open_amount = 1.2
+        assert await gripper.get_percent_open() == 1.0
+
+    asyncio.run(run())
+
+
+def _hardware_gripper():
+    from openarm_viam import description as model
+    from openarm_viam.can.bus import CanSession, Motor
+    from openarm_viam.can.damiao import STATUS_ENABLED
+    from openarm_viam.models.gripper import OpenGripper
+
+    gripper = OpenGripper("right-gripper")
+    gripper.side = "right"
+    session = CanSession("can0")
+    motor = Motor(
+        "DM3507",
+        gripper.send_id,
+        model.RECV_IDS[model.ARM_JOINTS],
+        mode="mit",
+        control="posforce",
+        has_target=True,
+        measured=model.gripper_motor("right", 0.0),
+        error=STATUS_ENABLED,
+    )
+    session.motors = {gripper.send_id: motor}
+    gripper.session = session
+    return gripper, motor
+
+
+def test_hardware_gripper_percent_open_commands_the_motor_and_reads_feedback():
+    from openarm_viam import description as model
+
+    async def run():
+        gripper, motor = _hardware_gripper()
+        assert (await gripper.get_properties()).percent_open_supported is True
+
+        await gripper.set_percent_open(0.6)
+        assert motor.target == pytest.approx(model.gripper_motor("right", 0.6))
+        motor.measured = motor.target
+        assert await gripper.get_percent_open() == pytest.approx(0.6)
+        with pytest.raises(ValueError, match="percent_open"):
+            await gripper.set_percent_open(2.0)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("hardware", [False, True])
+def test_new_percent_open_target_or_stop_ends_the_move_in_flight(hardware):
+    from openarm_viam import description as model
+
+    async def run():
+        if hardware:
+            gripper, motor = _hardware_gripper()
+        else:
+            gripper = FakeGripper.new(_config("right-gripper", {"side": "right"}), {})
+        first = asyncio.create_task(gripper.set_percent_open(1.0))
+        await asyncio.sleep(0.05)
+        assert await gripper.is_moving() is True
+        second = asyncio.create_task(gripper.set_percent_open(0.2))
+        await asyncio.wait_for(first, 0.1)  # the older call returns promptly
+        assert not second.done() and await gripper.is_moving() is True
+        await second
+        assert await gripper.is_moving() is False
+        if hardware:
+            assert motor.target == pytest.approx(model.gripper_motor("right", 0.2))
+        else:
+            assert gripper.open_amount == pytest.approx(0.2)
+
+        third = asyncio.create_task(gripper.set_percent_open(1.0))
+        await asyncio.sleep(0.05)
+        await gripper.stop()
+        await asyncio.wait_for(third, 0.1)
+        assert await gripper.is_moving() is False
+        assert gripper.open_amount < 1.0
+
+    asyncio.run(run())
+
+
+def test_hardware_gripper_older_move_waiting_for_enable_never_overrides_a_newer_one():
+    from openarm_viam.can.damiao import STATUS_DISABLED, STATUS_ENABLED
+
+    async def run():
+        gripper, motor = _hardware_gripper()
+        goals = []
+        original_run = gripper.motion.run
+
+        async def track_run(start, goal, *args):
+            goals.append(list(goal))
+            return await original_run(start, goal, *args)
+
+        gripper.motion.run = track_run  # type: ignore[method-assign]
+        motor.error = STATUS_DISABLED  # both calls wait for the motor to enable
+        older = asyncio.create_task(gripper.set_percent_open(1.0))
+        await asyncio.sleep(0.05)
+        newer = asyncio.create_task(gripper.set_percent_open(0.3))
+        await asyncio.sleep(0.05)
+        motor.mode, motor.error = "mit", STATUS_ENABLED
+        await asyncio.gather(older, newer)
+        assert goals == [[0.3]]
+
+    asyncio.run(run())
+
+
 def test_hardware_config_requires_a_can_interface():
     with pytest.raises(ValueError, match="can_interface"):
         from openarm_viam.models.arm import OpenArm
