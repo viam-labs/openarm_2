@@ -72,6 +72,24 @@ class _GripperBase(Gripper):
         self.holding = self.open_amount > 0.15
         return self.holding
 
+    async def set_percent_open(
+        self, percent_open: float, *, extra: dict[str, Any] | None = None, timeout: float | None = None, **kwargs
+    ):
+        if not model.GRIPPER_CLOSED <= percent_open <= model.GRIPPER_OPEN:
+            raise ValueError("percent_open must be between 0 (closed) and 1 (open)")
+        await self.go_to_inputs([percent_open], extra=extra, timeout=timeout, **kwargs)
+
+    async def get_percent_open(
+        self, *, extra: dict[str, Any] | None = None, timeout: float | None = None, **kwargs
+    ) -> float:
+        inputs = await self.get_current_inputs(extra=extra, timeout=timeout, **kwargs)
+        return min(model.GRIPPER_OPEN, max(model.GRIPPER_CLOSED, inputs[0]))
+
+    async def get_properties(
+        self, *, extra: dict[str, Any] | None = None, timeout: float | None = None, **kwargs
+    ) -> Gripper.Properties:
+        return Gripper.Properties(percent_open_supported=True)
+
     @run_with_operation
     async def go_to_inputs(
         self, values: list[float], *, extra: dict[str, Any] | None = None, timeout: float | None = None, **kwargs
@@ -181,6 +199,9 @@ class OpenGripper(_GripperBase, EasyResource):
     ):
         if not values:
             raise ValueError("gripper expects one input, 0 closed and 1 open")
+        # The waits below can outlast a newer move or stop(); this call then ends instead of overriding them.
+        self.motion.cancel()
+        generation = self.motion.generation
         session = self._session()
         session.prepare([self.send_id])
         await wait_until(
@@ -189,6 +210,8 @@ class OpenGripper(_GripperBase, EasyResource):
             feedback_timeout(self.interface, session),
         )
         await wait_for_enable(self.interface, session, [("gripper", self.send_id)])
+        if generation != self.motion.generation:
+            return
         self._read_feedback()
         goal = min(model.GRIPPER_OPEN, max(model.GRIPPER_CLOSED, float(values[0])))
         operation = operation_from(self, kwargs)
